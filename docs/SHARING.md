@@ -16,6 +16,14 @@ and paper pages `/papers/<slug>/`, `website` otherwise), `og:image` (+ `og:image
 (a paper's abstract, cut to 200 characters), a section's blurb, or the site tagline; plain text, HTML-escaped,
 ≤ 200 characters.
 
+Pages with a canonical URL also carry `robots: max-image-preview:large`, so search results may use the share
+image at full size.
+
+**Structured data** (schema.org JSON-LD in the head): the home page names the site and its publisher
+(`Organization` + `WebSite`); a published post is a `NewsArticle` (`Article` in "From the Channel") with its
+headline, summary, date, section, author and share image. Every value comes from the post's front matter or
+`site.toml`. There is no `dateModified`, because posts don't record one. Drafts get none.
+
 **Share image** for a post, first match wins:
 1. `image:` front matter — a file in `content/images/` (e.g. `image: grid-map.png`) or a full `https://` URL.
 2. The post's YouTube `video:` → `https://i.ytimg.com/vi/<id>/hqdefault.jpg` (always exists; 480×360).
@@ -47,9 +55,10 @@ so redeploys don't churn git. Unchanged cards should not be regenerated needless
 
 `/sitemap.xml` lists every published page (home, sections, posts, Storm Desk, Then & Now, tools,
 papers `/papers/` + `/papers/<slug>/` with their dates, about; not the
-event-page shell, not 404). `/robots.txt` at the site root can't be served from a project site (`/whatworks/robots.txt`
-is ignored by crawlers), so don't rely on it; the sitemap is referenced from the page head instead
-(`<link rel="sitemap" type="application/xml" href=…>`).
+event-page shell, not 404). A section with no posts or papers, and `/papers/` with no papers, is left out and carries
+`robots: noindex` until it has something in it; the next build after that lists it. `/robots.txt` allows everything and names the sitemap. It's written only when the site
+is served from a domain root (`base_url = ""`), the only place crawlers look for it. The sitemap is also referenced
+from the page head (`<link rel="sitemap" type="application/xml" href=…>`).
 
 ## Publishing
 

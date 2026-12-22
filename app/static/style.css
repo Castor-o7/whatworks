@@ -60,6 +60,7 @@ code { font-size: .9em; background: var(--surface); padding: .1em .35em; border-
   width: 28px; height: 28px; cursor: pointer; font-size: 14px; }
 .wordmark { display: block; text-align: center; font: 900 clamp(44px, 9vw, 96px)/1 var(--serif);
   letter-spacing: -.02em; text-decoration: none; margin: 18px 0 16px; font-variation-settings: "opsz" 144; }
+.wordmark-heading { margin: 0; font: inherit; }
 .wordmark span { color: var(--accent); }
 .wordmark.small { font-size: 28px; margin: 0; text-align: left; }
 .sections { border-top: 1px solid var(--ink); }

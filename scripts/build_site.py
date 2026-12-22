@@ -7,7 +7,8 @@ Fast (about a second): renders templates + posts and copies app/static. It never
 _site/data/, which scripts/build_data.py writes once from data/storms.db. Run it after
 build_data.py so the Storm Desk stat tiles and dropdowns come from _site/data/meta.json.gz.
 
-It also writes what lets the site travel (docs/SHARING.md): link-preview tags in every page's head, a
+It also writes what lets the site travel (docs/SHARING.md): link-preview tags in every page's head,
+structured data on the home page and posts, robots.txt, a
 share card per post, tool and paper (_site/static/og/, drawn with Pillow and cached in .cache/og/), the
 Atom feed (feed.xml) and the sitemap (sitemap.xml), and copies the images posts use from content/images/.
 
@@ -51,7 +52,7 @@ FEED_SIZE = 20
 # Everything this script writes at the top of _site/. Nothing else there is ever deleted.
 DRAFTS_MARKER = ".drafts"  # present only in a --drafts preview build; ci_publish.py refuses to publish it
 OWNED = ("index.html", "404.html", ".nojekyll", "CNAME", DRAFTS_MARKER, "section", "post", "storms", "tools", "papers",
-         "prices", "about", "static", "images", "feed.xml", "sitemap.xml")
+         "prices", "about", "static", "images", "feed.xml", "sitemap.xml", "robots.txt")
 PRICES = ROOT / "data_sources" / "procedure-prices.json"  # written by scripts/fetch_procedure_prices.py
 
 
@@ -188,11 +189,45 @@ def post_card(slug):
     return f"{slug}.png"
 
 
+def organization():
+    """schema.org's description of the site: only what site.toml says about it."""
+    return {"@type": "Organization", "@id": f"{ABS}/#organization", "name": SITE["name"], "url": f"{ABS}/",
+            "description": SITE["tagline"], "logo": f"{ABS}/static/favicon.svg",
+            "sameAs": [SITE["channels"][c] for c in ("youtube", "twitch") if SITE["channels"].get(c)]}
+
+
+def home_data():
+    """Structured data (docs/SHARING.md) for the home page: the site and who publishes it."""
+    return {"@context": "https://schema.org", "@graph": [
+        organization(),
+        {"@type": "WebSite", "@id": f"{ABS}/#website", "name": SITE["name"], "url": f"{ABS}/",
+         "inLanguage": "en-US", "publisher": {"@id": f"{ABS}/#organization"}}]}
+
+
+def article_data(post, image):
+    """Structured data for a published post, every value from its front matter or site.toml; None for a
+    draft. There's no dateModified, because posts don't record one."""
+    if post.draft:
+        return None
+    url = f"{ABS}/post/{post.slug}/"
+    data = {"@context": "https://schema.org",
+            # "From the Channel" is about the site and its videos, not news.
+            "@type": "Article" if post.section == "channel" else "NewsArticle",
+            "headline": post.title, "url": url, "mainEntityOfPage": url, "inLanguage": "en-US",
+            "datePublished": post.date.isoformat(), "articleSection": section_label(post.section),
+            "image": [image["url"]],
+            "author": {"@type": "Person", "name": SITE.get("author") or SITE["name"], "url": f"{ABS}/about/"},
+            "publisher": organization()}
+    if post.summary:
+        data["description"] = post.summary
+    return data
+
+
 def page_share(path, title, description, image=None, kind="website", published=None, section=None,
-               canonical=True):
+               canonical=True, data=None, index=True):
     """Everything base.html puts in a page's head for link previews. path: the page's path under base,
-    or None for a page with no URL of its own (no og:url, so scrapers keep the URL they fetched)."""
-    return dict(url=ABS + path if path is not None else None, canonical=canonical, title=title, description=sharing.describe(description),
+    or None for a page with no URL of its own (no og:url, so scrapers keep the URL they fetched). data: the page's structured data, if any. index: False asks search engines to skip the page for now."""
+    return dict(data=data, index=index, url=ABS + path if path is not None else None, canonical=canonical, title=title, description=sharing.describe(description),
                 image=image or site_image(), type=kind, published=published, section=section)
 
 
@@ -315,16 +350,20 @@ def feed_xml(posts, papers=()):
 
 
 def sitemap_xml(posts, tools, papers=()):
-    """Every published page (no drafts, no event-page shell, no 404), with the post date where known."""
+    """Every published page (no drafts, no event-page shell, no 404, no section or papers list that is
+    still empty), with the post date where known."""
     posts = [p for p in posts if not p.draft]
     papers = [p for p in papers if not p.draft and p.pdf and p.pdf.ok]
     newest = lambda ps: max((p.date for p in ps), default=None)  # noqa: E731
     urls = [("/", newest(posts))]
-    urls += [(section_href(slug), newest([p for p in posts if p.section == slug])) for slug in SECTIONS]
+    filled = {"storms"} | {p.section for p in [*posts, *papers]}  # an empty section isn't worth a search result
+    urls += [(section_href(slug), newest([p for p in posts if p.section == slug])) for slug in SECTIONS
+             if slug in filled]
     urls += [(f"/post/{p.slug}/", p.date) for p in posts]
     urls += [("/storms/then-and-now/", None), ("/prices/", None), ("/tools/", None)]
     urls += [(f"/tools/{t.slug}/", None) for t in tools if not t.draft]
-    urls += [("/papers/", max((p.date for p in papers), default=None))]
+    if papers:
+        urls += [("/papers/", newest(papers))]
     urls += [(f"/papers/{p.slug}/", p.date) for p in papers]
     urls += [("/about/", None)]
     out = ['<?xml version="1.0" encoding="utf-8"?>',
@@ -334,6 +373,11 @@ def sitemap_xml(posts, tools, papers=()):
                    + "</url>")
     out.append("</urlset>")
     return "\n".join(out) + "\n"
+
+
+def robots_txt():
+    """Crawlers may read everything; this tells them where the sitemap is."""
+    return f"User-agent: *\nAllow: /\n\nSitemap: {ABS}/sitemap.xml\n"
 
 
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -384,20 +428,21 @@ def build(drafts=False, report=True):
     # Page URLs end in "/", so each is a directory with an index.html (Pages serves those as-is).
     pages["index.html"] = ("home.html", dict(
         lead=posts[0] if posts else None, recent=posts[1:7], videos=[p for p in posts if p.video][:3],
-        tools=tools, papers=papers[:4], share=page_share("/", name, tagline)))
+        tools=tools, papers=papers[:4], share=page_share("/", name, tagline, data=home_data())))
     for slug, s in SECTIONS.items():
         if slug != "storms":  # that section is the Storm Desk at /storms/
             pages[f"section/{slug}/index.html"] = ("section.html", dict(
                 section=s, posts=[p for p in posts if p.section == slug],
                 papers=[p for p in papers if p.section == slug],
-                share=page_share(section_href(slug), f"{s['label']} — {name}", s["blurb"])))
+                share=page_share(section_href(slug), f"{s['label']} — {name}", s["blurb"],
+                                 index=any(p.section == slug for p in [*posts, *papers]))))
     for p in posts:
         related = [x for x in posts if x.section == p.section and x.slug != p.slug][:3]
         card = post_card(p.slug)
         image = share_image(p, section_label(p.section), card, cards, out_cards)
         pages[f"post/{p.slug}/index.html"] = ("post.html", dict(post=p, related=related, share=page_share(
             f"/post/{p.slug}/", p.title, p.summary or tagline, image, kind="article",
-            published=p.date.isoformat(), section=section_label(p.section))))
+            published=p.date.isoformat(), section=section_label(p.section), data=article_data(p, image))))
     pages["storms/index.html"] = ("storms.html", dict(
         posts=[p for p in posts if p.section == "storms"], storm_ok=meta is not None, meta=meta,
         share=page_share("/storms/", f"Storm Desk — {name}", SECTIONS.get("storms", {}).get("blurb", tagline))))
@@ -426,14 +471,17 @@ def build(drafts=False, report=True):
             tool=t, stories=[p for p in posts if p.tool == t.slug], papers=[p for p in papers if p.tool == t.slug],
             share=page_share(f"/tools/{t.slug}/", t.title, t.summary or tagline, image)))
     pages["papers/index.html"] = ("papers.html", dict(papers=papers, share=page_share(
-        "/papers/", f"Papers — {name}", f"Research papers from {name}, free to read and download as PDFs.")))
+        "/papers/", f"Papers — {name}", f"Research papers from {name}, free to read and download as PDFs.",
+        index=bool(papers))))
     for p in papers:
         image = share_image(p, "Paper", f"paper-{p.slug}.png", cards, out_cards)
         pages[f"papers/{p.slug}/index.html"] = ("paper.html", dict(
             paper=p, bibtex=bibtex(p), share=page_share(
                 f"/papers/{p.slug}/", p.title, p.summary or tagline, image, kind="article",
                 published=p.date.isoformat(), section="Papers")))
-    pages["about/index.html"] = ("about.html", dict(share=page_share("/about/", f"About {name}", tagline)))
+    pages["about/index.html"] = ("about.html", dict(share=page_share(
+        "/about/", f"About {name}",  # the page's own opening line
+        f"{name} is about everyday solutions and fresh takes on out-of-the-ordinary situations.")))
     # Served for every missing path, so it names no canonical URL of its own.
     pages["404.html"] = ("404.html", dict(share=page_share("/", f"Page not found — {name}", tagline,
                                                            canonical=False)))
@@ -476,6 +524,8 @@ def build(drafts=False, report=True):
             shutil.copyfile(p.pdf.pdf, OUT / "papers" / p.slug / p.pdf_name)
     (OUT / "feed.xml").write_text(feed_xml(posts, papers), encoding="utf-8")
     (OUT / "sitemap.xml").write_text(sitemap_xml(posts, tools, papers), encoding="utf-8")
+    if not BASE:  # crawlers only read robots.txt at the root of a domain
+        (OUT / "robots.txt").write_text(robots_txt(), encoding="utf-8")
     (OUT / ".nojekyll").write_text("")  # serve files as-is; no Jekyll processing
     if not BASE and not HOST.endswith(".github.io"):
         # GitHub Pages' custom domain lives in gh-pages, which every deploy replaces: write it each build.
